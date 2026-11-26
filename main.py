@@ -118,9 +118,16 @@ async def run_scraper_background(job_id: str, query: str, limit: int, headless: 
         csv_filepath = os.path.join(DATA_DIR, csv_filename)
         df.to_csv(csv_filepath, index=False)
 
-        # Also save directly to Desktop for user convenience
-        desktop_csv_path = os.path.expanduser(f"~/Desktop/leads_enriched_{job_id[:8]}.csv")
-        df.to_csv(desktop_csv_path, index=False)
+        # Also save directly to Desktop for user convenience (local runs only;
+        # servers such as Render have no Desktop folder)
+        desktop_csv_path = None
+        desktop_dir = os.path.expanduser("~/Desktop")
+        if os.path.isdir(desktop_dir):
+            try:
+                desktop_csv_path = os.path.join(desktop_dir, f"leads_enriched_{job_id[:8]}.csv")
+                df.to_csv(desktop_csv_path, index=False)
+            except OSError:
+                desktop_csv_path = None
 
         jobs_db[job_id]["status"] = "completed"
         jobs_db[job_id]["stage"] = "finished"

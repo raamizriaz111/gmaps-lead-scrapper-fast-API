@@ -33,6 +33,21 @@ The server will start at:
 
 ---
 
+## ☁️ Deploy on Render
+
+Playwright needs a Chromium binary plus system libraries at run time. Render's native
+Python runtime does not keep `playwright install` output from the build, so jobs fail with
+`BrowserType.launch: Executable doesn't exist`. Deploy with the included `Dockerfile` instead:
+
+1. Render dashboard → your service → **Settings** → **Runtime: Docker** (or create a new
+   *Web Service* from this repo and pick **Docker**).
+2. Leave Build/Start commands empty; the Dockerfile installs Chromium and starts uvicorn on `$PORT`.
+3. Deploy. Chromium uses a lot of memory: keep `limit` small on the free 512 MB instance.
+
+Jobs are stored in memory, so they are lost when the service restarts or sleeps.
+
+---
+
 ## 🔌 API Endpoints for Dashboard Integration
 
 CORS is enabled for all origins (`*`), allowing any frontend (React, Next.js, Vue, Svelte, Tailwind) to connect seamlessly.
