@@ -27,14 +27,47 @@ async def _install_chromium() -> None:
             raise RuntimeError("Automatic 'playwright install chromium' failed; see server logs.")
 
 
+# Keeps Chromium within small hosts' memory (e.g. Render's free 512 MB instance).
+_CHROMIUM_ARGS = [
+    "--disable-dev-shm-usage",      # /dev/shm is tiny in containers; use /tmp instead
+    "--disable-gpu",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-renderer-backgrounding",
+    "--no-first-run",
+    "--mute-audio",
+    # One renderer process instead of one per site/frame.
+    "--disable-site-isolation-trials",
+    "--disable-features=IsolateOrigins,site-per-process,BackForwardCache,Translate,MediaRouter,OptimizationHints",
+    "--renderer-process-limit=1",
+    "--js-flags=--max-old-space-size=192",
+]
+
+_PLACES_PER_TAB = 5
+
+# Only text is scraped, so skip heavy downloads.
+_BLOCKED_RESOURCE_TYPES = {"image", "media", "font"}
+_BLOCKED_URL_PARTS = ("/maps/vt", "/kh/v=", "khms", "streetviewpixels", "googleusercontent.com/p/")
+
+
+async def _block_heavy_resources(route):
+    request = route.request
+    if request.resource_type in _BLOCKED_RESOURCE_TYPES or any(
+        part in request.url for part in _BLOCKED_URL_PARTS
+    ):
+        await route.abort()
+    else:
+        await route.continue_()
+
+
 async def _launch_chromium(p, headless: bool):
     try:
-        return await p.chromium.launch(headless=headless)
+        return await p.chromium.launch(headless=headless, args=_CHROMIUM_ARGS)
     except Exception as e:
         if "Executable doesn't exist" not in str(e):
             raise
         await _install_chromium()
-        return await p.chromium.launch(headless=headless)
+        return await p.chromium.launch(headless=headless, args=_CHROMIUM_ARGS)
 
 
 class GoogleMapsScraper:
@@ -221,8 +254,10 @@ class GoogleMapsScraper:
             browser = await _launch_chromium(p, self.headless)
             context = await browser.new_context(
                 user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                locale="en-US"
+                locale="en-US",
+                viewport={"width": 1024, "height": 768},
             )
+            await context.route("**/*", _block_heavy_resources)
             page = await context.new_page()
 
             search_url = f"https://www.google.com/maps/search/{search_query.replace(' ', '+')}"
@@ -236,6 +271,11 @@ class GoogleMapsScraper:
 
             # Step 2: Extract Details from each place
             for idx, url in enumerate(place_urls):
+                # Google Maps keeps growing its memory within one tab; start a fresh
+                # tab every few places so long jobs fit on small servers.
+                if idx % _PLACES_PER_TAB == 0:
+                    await page.close()
+                    page = await context.new_page()
                 print(f"[{idx + 1}/{len(place_urls)}] Extracting details...")
                 detail = await self._extract_place_details(page, url)
                 if detail["name"] and detail["name"] != "N/A":
