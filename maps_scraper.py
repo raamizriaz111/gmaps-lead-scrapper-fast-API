@@ -1,7 +1,41 @@
 import asyncio
 import re
+import sys
 from typing import List, Dict, Optional
 from playwright.async_api import async_playwright, Page, BrowserContext
+
+_browser_install_lock = asyncio.Lock()
+_browser_install_attempted = False
+
+
+async def _install_chromium() -> None:
+    """Downloads Playwright's Chromium at run time (safety net for hosts whose build
+    step didn't install it, e.g. Render's native Python runtime)."""
+    global _browser_install_attempted
+    async with _browser_install_lock:
+        if _browser_install_attempted:
+            return
+        _browser_install_attempted = True
+        print("Chromium not found; running 'playwright install chromium'...")
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "playwright", "install", "chromium",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        output, _ = await proc.communicate()
+        print(output.decode(errors="replace")[-2000:].encode("ascii", "replace").decode())
+        if proc.returncode != 0:
+            raise RuntimeError("Automatic 'playwright install chromium' failed; see server logs.")
+
+
+async def _launch_chromium(p, headless: bool):
+    try:
+        return await p.chromium.launch(headless=headless)
+    except Exception as e:
+        if "Executable doesn't exist" not in str(e):
+            raise
+        await _install_chromium()
+        return await p.chromium.launch(headless=headless)
+
 
 class GoogleMapsScraper:
     def __init__(self, headless: bool = True, max_results: int = 20, delay_between_actions: float = 1.5):
@@ -184,7 +218,7 @@ class GoogleMapsScraper:
         leads = []
 
         async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=self.headless)
+            browser = await _launch_chromium(p, self.headless)
             context = await browser.new_context(
                 user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                 locale="en-US"

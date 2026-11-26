@@ -35,14 +35,29 @@ The server will start at:
 
 ## ☁️ Deploy on Render
 
-Playwright needs a Chromium binary plus system libraries at run time. Render's native
-Python runtime does not keep `playwright install` output from the build, so jobs fail with
-`BrowserType.launch: Executable doesn't exist`. Deploy with the included `Dockerfile` instead:
+Playwright needs a Chromium binary at run time. By default `playwright install` puts it in
+`/opt/render/.cache`, which Render does not keep after the build, so jobs fail with
+`BrowserType.launch: Executable doesn't exist`.
 
-1. Render dashboard → your service → **Settings** → **Runtime: Docker** (or create a new
-   *Web Service* from this repo and pick **Docker**).
-2. Leave Build/Start commands empty; the Dockerfile installs Chromium and starts uvicorn on `$PORT`.
-3. Deploy. Chromium uses a lot of memory: keep `limit` small on the free 512 MB instance.
+**Option A: native Python runtime (keeps your existing service and URL)**
+
+1. Render → your service → **Environment** → add `PLAYWRIGHT_BROWSERS_PATH` = `0`
+   (installs Chromium inside the project's virtualenv, which Render keeps).
+2. **Settings** → **Build Command**:
+   `pip install -r requirements.txt && playwright install chromium`
+3. **Settings** → **Start Command**: `uvicorn main:app --host 0.0.0.0 --port $PORT`
+4. **Manual Deploy** → **Clear build cache & deploy**.
+
+If Chromium is still missing at run time, the scraper downloads it on the first job
+(slower first search), so a misconfigured build no longer fails every job.
+
+**Option B: Docker (most reliable, includes Chromium's system libraries)**
+
+Create a new *Web Service* from this repo and choose **Docker** as the language/runtime.
+Leave Build/Start commands empty; the `Dockerfile` installs Chromium and starts uvicorn on
+`$PORT`. If the URL changes, set `VITE_SCRAPER_API_URL` in the dashboard.
+
+Chromium uses a lot of memory: keep `limit` small on the free 512 MB instance.
 
 Jobs are stored in memory, so they are lost when the service restarts or sleeps.
 
