@@ -1,0 +1,21 @@
+# Python byte-compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Exports and data
+exports/
+*.csv
+*.xlsx
+
+# Environments
+venv/
+.venv/
+env/
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
