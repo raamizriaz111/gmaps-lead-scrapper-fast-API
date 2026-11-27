@@ -1,71 +1,84 @@
-# 🚀 Google Maps Lead Scraper 2.0 (FastAPI Backend)
+---
+title: Google Maps Lead Scraper
+emoji: ⚡
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 7860
+pinned: false
+short_description: Google Maps leads enriched with emails & socials
+---
 
-A complete **FastAPI backend & REST API** for Google Maps lead generation and website contact enrichment.
+# 🚀 Google Maps Lead Scraper 2.0 (Gradio + REST API)
+
+Google Maps lead generation with website contact enrichment (emails, LinkedIn, Facebook,
+Instagram, X). One server provides:
+
+* a **Gradio web UI** at `/`
+* the **REST API** at `/api/*` (used by the sales dashboard), with Swagger docs at `/docs`
 
 ---
 
 ## 📁 Project Structure
 
 ```
-gmaps-lead-scrapper 2.0/
-├── main.py              # FastAPI server, endpoints, background tasks & Web UI
+gmaps-lead-scrapper-fast-API/
+├── app.py               # Gradio UI, mounted on the FastAPI app; entry point
+├── main.py              # Scrape + enrich pipeline and REST API endpoints
 ├── maps_scraper.py      # Playwright browser engine for Google Maps
 ├── enricher.py          # Async HTTP crawler for emails and socials
+├── Dockerfile           # Image for Hugging Face Spaces (and Render)
 ├── requirements.txt     # Python dependencies
-└── README.md            # Documentation
+└── README.md            # Docs + Hugging Face Space config (front matter above)
 ```
 
 ---
 
-## 🏃 Quick Start (Run the Server)
+## 🏃 Run Locally
 
-From the project folder:
 ```bash
-cd "/Users/test/Desktop/gmaps-lead-scrapper 2.0"
-python3 main.py
+pip install -r requirements.txt
+playwright install chromium
+python app.py
 ```
-*(Or run with uvicorn: `uvicorn main:app --reload --port 8000`)*
 
-The server will start at:
-* 🌐 **Interactive Web Dashboard:** `http://localhost:8000/`
-* 📖 **Interactive Swagger API Docs:** `http://localhost:8000/docs`
-* 📚 **ReDoc Documentation:** `http://localhost:8000/redoc`
+* 🌐 **Gradio UI:** `http://localhost:7860/`
+* 📖 **Swagger API docs:** `http://localhost:7860/docs`
 
 ---
 
-## ☁️ Deploy on Render
+## 🤗 Deploy on Hugging Face Spaces
 
-Playwright needs a Chromium binary at run time. By default `playwright install` puts it in
-`/opt/render/.cache`, which Render does not keep after the build, so jobs fail with
-`BrowserType.launch: Executable doesn't exist`.
+The Space uses the **Docker** SDK with the Gradio app inside. The plain Gradio SDK cannot
+install Chromium's system libraries, and the Dockerfile does that with
+`playwright install --with-deps chromium`.
 
-**Option A: native Python runtime (keeps your existing service and URL)**
+1. Go to <https://huggingface.co/new-space>, pick a name, choose **Docker → Blank**, and
+   the free **CPU basic** hardware.
+2. Push this folder to the Space:
+   ```bash
+   git remote add space https://huggingface.co/spaces/<your-username>/<space-name>
+   git push space main
+   ```
+   (Use a Hugging Face access token with *write* permission as the password.)
+   You can also upload the files in the Space's **Files** tab.
+3. Wait for the build (a few minutes: it downloads Chromium). The app opens at
+   `https://<your-username>-<space-name>.hf.space`.
+4. Point the sales dashboard at it: set `VITE_SCRAPER_API_URL` to that URL.
 
-1. Render → your service → **Environment** → add `PLAYWRIGHT_BROWSERS_PATH` = `0`
-   (installs Chromium inside the project's virtualenv, which Render keeps).
-2. **Settings** → **Build Command**:
-   `pip install -r requirements.txt && playwright install chromium`
-3. **Settings** → **Start Command**: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-4. **Manual Deploy** → **Clear build cache & deploy**.
+Notes:
 
-If Chromium is still missing at run time, the scraper downloads it on the first job
-(slower first search), so a misconfigured build no longer fails every job.
-
-**Option B: Docker (most reliable, includes Chromium's system libraries)**
-
-Create a new *Web Service* from this repo and choose **Docker** as the language/runtime.
-Leave Build/Start commands empty; the `Dockerfile` installs Chromium and starts uvicorn on
-`$PORT`. If the URL changes, set `VITE_SCRAPER_API_URL` in the dashboard.
-
-Chromium uses a lot of memory: keep `limit` small on the free 512 MB instance.
-
-Jobs are stored in memory, so they are lost when the service restarts or sleeps.
+* Free Spaces sleep after 48 hours without traffic. Jobs and CSVs are kept in memory and on
+  local disk, so they are lost when the Space restarts or sleeps.
+* `MAX_CONCURRENT_SCRAPES` (default `2`) limits how many Chromium browsers run at once.
+  Set it under **Settings → Variables**.
+* Google may show a consent page or rate-limit datacenter IPs. Keep `limit` modest.
 
 ---
 
 ## 🔌 API Endpoints for Dashboard Integration
 
-CORS is enabled for all origins (`*`), allowing any frontend (React, Next.js, Vue, Svelte, Tailwind) to connect seamlessly.
+CORS is enabled for all origins (`*`), so any frontend can call the API directly.
 
 ### 1. Start a Scrape Job
 * **Endpoint:** `POST /api/scrape`
@@ -86,8 +99,6 @@ CORS is enabled for all origins (`*`), allowing any frontend (React, Next.js, Vu
   }
   ```
 
----
-
 ### 2. Poll Job Status & Progress
 * **Endpoint:** `GET /api/jobs/{job_id}`
 * **Response (In Progress):**
@@ -96,7 +107,7 @@ CORS is enabled for all origins (`*`), allowing any frontend (React, Next.js, Vu
     "job_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
     "status": "running",
     "stage": "scraping_maps",
-    "message": "Scraping Google Maps for 'dentists in Austin TX'..."
+    "message": "Extracting business details (3/10)..."
   }
   ```
 * **Response (Completed):**
@@ -120,14 +131,17 @@ CORS is enabled for all origins (`*`), allowing any frontend (React, Next.js, Vu
   }
   ```
 
----
-
 ### 3. Download Generated CSV
 * **Endpoint:** `GET /api/jobs/{job_id}/download`
-* Directly downloads the generated `.csv` file.
-
----
 
 ### 4. List Job History
 * **Endpoint:** `GET /api/jobs`
-* Returns all historical jobs, their statuses, queries, and lead metrics.
+
+### Gradio client
+The UI's scrape function is also exposed as a Gradio API (`api_name="scrape"`):
+
+```python
+from gradio_client import Client
+client = Client("<your-username>/<space-name>")
+status, table, csv_file = client.predict("dentists in Austin TX", 5, api_name="/scrape")
+```

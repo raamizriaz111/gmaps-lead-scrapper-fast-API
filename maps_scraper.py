@@ -1,7 +1,7 @@
 import asyncio
 import re
 import sys
-from typing import List, Dict, Optional
+from typing import Callable, List, Dict, Optional
 from playwright.async_api import async_playwright, Page, BrowserContext
 
 _browser_install_lock = asyncio.Lock()
@@ -246,8 +246,15 @@ class GoogleMapsScraper:
 
         return data
 
-    async def scrape(self, search_query: str) -> List[Dict[str, str]]:
-        """Executes full search and returns basic lead records."""
+    async def scrape(
+        self,
+        search_query: str,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+    ) -> List[Dict[str, str]]:
+        """Executes full search and returns basic lead records.
+
+        on_progress(done, total) is called after each place's details are extracted.
+        """
         leads = []
 
         async with async_playwright() as p:
@@ -281,6 +288,8 @@ class GoogleMapsScraper:
                 if detail["name"] and detail["name"] != "N/A":
                     leads.append(detail)
                     print(f"   ✓ {detail['name']} | Phone: {detail['phone']} | Web: {detail['website']}")
+                if on_progress:
+                    on_progress(idx + 1, len(place_urls))
                 await page.wait_for_timeout(int(self.delay * 1000))
 
             await browser.close()
