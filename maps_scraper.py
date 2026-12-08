@@ -1,6 +1,7 @@
 import asyncio
 import re
 import sys
+import urllib.parse
 from typing import Callable, List, Dict, Optional
 from playwright.async_api import async_playwright, Page, BrowserContext
 
@@ -107,38 +108,60 @@ class GoogleMapsScraper:
                 return [page.url]
             return []
 
-        place_links = []
-        seen_links = set()
-        scroll_attempts = 0
-        max_scroll_attempts = 30
+        place_links: List[str] = []
+        seen_keys = set()
+        feed = page.locator(feed_selector).first
+        stale_rounds = 0
+        max_stale_rounds = 8          # ~8 scrolls with nothing new -> stop
+        max_total_scrolls = 200       # hard safety cap
+
+        def place_key(href: str) -> str:
+            # The same place can appear with different query strings; key on the path.
+            return href.split("?")[0]
+
+        async def collect() -> None:
+            hrefs = await page.locator(f'{feed_selector} a[href*="/maps/place/"]').evaluate_all(
+                "els => els.map(e => e.href)"
+            )
+            for href in hrefs:
+                key = place_key(href)
+                if href and key not in seen_keys:
+                    seen_keys.add(key)
+                    place_links.append(href)
 
         print("Scrolling results panel to collect business links...")
-        while len(seen_links) < self.max_results and scroll_attempts < max_scroll_attempts:
-            # Find all links matching Google Maps place URL pattern
-            anchors = await page.locator(f'{feed_selector} a[href*="/maps/place/"]').all()
-            for a in anchors:
-                try:
-                    href = await a.get_attribute("href")
-                    if href and href not in seen_links:
-                        seen_links.add(href)
-                        place_links.append(href)
-                        if len(seen_links) >= self.max_results:
-                            break
-                except Exception:
-                    continue
+        for _ in range(max_total_scrolls):
+            before = len(place_links)
+            await collect()
+            if len(place_links) >= self.max_results:
+                break
 
-            # Check if reached end of list
-            end_indicator = page.locator("text=\"You've reached the end of the list.\"")
-            if await end_indicator.is_visible():
+            # End of list: Google shows this text inside the feed.
+            if await page.locator("text=/reached the end of the list/i").count() > 0:
                 print("Reached end of Google Maps results.")
                 break
 
-            # Scroll down the feed container
-            await page.locator(feed_selector).evaluate("el => el.scrollBy(0, 1000)")
-            await page.wait_for_timeout(1500)
-            scroll_attempts += 1
+            # Jump to the very bottom so Maps triggers its next page load,
+            # then wait (up to ~6s) for more cards to appear. Slow servers need this.
+            await feed.evaluate("el => el.scrollTo(0, el.scrollHeight)")
+            await feed.hover()
+            await page.mouse.wheel(0, 3000)
+            try:
+                await page.wait_for_function(
+                    """([sel, n]) => document.querySelectorAll(sel + ' a[href*="/maps/place/"]').length > n""",
+                    arg=[feed_selector, before],
+                    timeout=6000,
+                )
+            except Exception:
+                pass
 
-        print(f"Collected {len(place_links)} place URLs.")
+            stale_rounds = stale_rounds + 1 if len(place_links) == before else 0
+            if stale_rounds >= max_stale_rounds:
+                print("No new results after several scrolls; stopping.")
+                break
+
+        await collect()
+        print(f"Collected {len(place_links)} place URLs (wanted {self.max_results}).")
         return place_links[:self.max_results]
 
     async def _extract_place_details(self, page: Page, url: str) -> Dict[str, str]:
@@ -165,16 +188,31 @@ class GoogleMapsScraper:
         # Retry logic: attempt up to 2 times in case of transient network/throttle timeout
         for attempt in range(2):
             try:
-                await page.goto(url, timeout=25000, wait_until="commit")
-                # Wait for title to appear
+                await page.goto(url, timeout=30000, wait_until="domcontentloaded")
+                # Wait for the business name heading. Maps pages can contain an
+                # empty/hidden <h1>, so target the name heading and require text.
+                name_sel = "h1.DUwDvf, div[role='main'] h1"
                 try:
-                    await page.wait_for_selector("h1", timeout=10000)
+                    await page.wait_for_function(
+                        """sel => [...document.querySelectorAll(sel)].some(h => h.innerText.trim())""",
+                        arg=name_sel,
+                        timeout=15000,
+                    )
                 except Exception:
                     await page.wait_for_timeout(2000)
 
-                # Business Name
-                if await page.locator("h1").count() > 0:
-                    data["name"] = (await page.locator("h1").first.inner_text()).strip()
+                # Business Name: first heading that actually has text
+                for h in await page.locator(name_sel).all():
+                    text = (await h.inner_text()).strip()
+                    if text:
+                        data["name"] = text
+                        break
+
+                # Fallback: the place URL itself contains the name (/maps/place/<Name>/...)
+                if data["name"] == "N/A":
+                    m = re.search(r"/maps/place/([^/]+)", url)
+                    if m:
+                        data["name"] = urllib.parse.unquote_plus(m.group(1)).strip()
 
                 # If name extracted successfully, break retry loop
                 if data["name"] and data["name"] != "N/A":
@@ -252,7 +290,6 @@ class GoogleMapsScraper:
         on_progress: Optional[Callable[[int, int], None]] = None,
     ) -> List[Dict[str, str]]:
         """Executes full search and returns basic lead records.
-
         on_progress(done, total) is called after each place's details are extracted.
         """
         leads = []
